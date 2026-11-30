@@ -1,0 +1,22 @@
+# Rust / Anchor
+target/
+.anchor/
+*.so
+
+# Node
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Solana keypairs — NEVER commit
+*-keypair.json
+id.json
+.env
+.env.*
+!.env.example
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
