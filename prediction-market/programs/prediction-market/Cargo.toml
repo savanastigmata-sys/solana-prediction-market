@@ -18,3 +18,4 @@ default = []
 
 [dependencies]
 anchor-lang = { version = "0.31.1", features = ["init-if-needed"] }
+pyth-solana-receiver-sdk = "0.6.1"

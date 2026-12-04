@@ -3,7 +3,7 @@ import { Connection, PublicKey, clusterApiUrl } from "@solana/web3.js";
 import idl from "../idl/prediction_market.json";
 import type { PredictionMarket } from "../idl/prediction_market";
 
-export const PROGRAM_ID = new PublicKey("5Co3AqS1SCcyEqgGmmh66n7a9ePVSyB1nszknLrUxFAY");
+export const PROGRAM_ID = new PublicKey("DtrcRLm3g9HYwoGgaE68xMFXRdzKx3yXj2mQYu94PPnb");
 export const RPC_URL = clusterApiUrl("devnet");
 export const LAMPORTS_PER_SOL = 1_000_000_000;
 

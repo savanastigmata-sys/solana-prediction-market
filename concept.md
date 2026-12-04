@@ -1,6 +1,6 @@
 # Solana Perps & Prediction Markets Hackathon — Konsep Build
 
-**Event:** 1–5 Des 2026, $101.000, 2 track (Perps + Prediction Markets), hackathons.solana.com.
+**Event:** 1–8 Des 2026 (submit tutup 8 Des 16:00 ET = 9 Des 04:00 WIB), main track $50.000 (1st $9.900), 2 track (Perps + Prediction Markets), hackathons.solana.com. [Koreksi 1 Des 20:50 WIB dari halaman resmi — angka lama $101.000 / 1st $50.000 salah.]
 **Track kita:** Prediction Markets (kekuatan kita: Evidence Mining + FirstPrint + Polymarket — riset peristiwa + pasar prediksi).
 **Pendaftaran:** masih menunggu kartu sign-in Google REXT (browser task berjalan). Build jalan paralel — registrasi TIDAK memblokir build.
 
@@ -31,7 +31,7 @@ Yang paling sederhana yang end-to-end JALAN (bukan mock):
 - H2 (2 Des): buy/sell + resolve + test di devnet (transaksi beneran, airdrop devnet SOL).
 - H3 (3 Des): UI (list, trade, create, portfolio).
 - H4 (4 Des): polish + demo video + README.
-- H5 (5 Des): submit + buffer.
+- H5 (5 Des): deploy UI publik + rekam demo + trade on-chain. H6–H7 (6–7 Des): polish + re-juri. H8 (8 Des): submit sebelum 16:00 ET (9 Des 04:00 WIB).
 
 ## Juri
 - Bandingkan dengan pemenang hackathon Solana sebelumnya (mis. Stocklana) — produk jalan + UI + video, bukan lawan baseline.

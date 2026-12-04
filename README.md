@@ -2,11 +2,33 @@
 
 A binary prediction market with a real on-chain constant-product AMM (YES/NO
 shares), built for the **Solana Perps & Prediction Markets Hackathon**,
-1–5 December 2026, track **Prediction Markets** ($101,000 prize pool).
+1–5 December 2026, track **Prediction Markets** ($50,000 prize pool).
 
-- **Program ID (devnet):** `5Co3AqS1SCcyEqgGmmh66n7a9ePVSyB1nszknLrUxFAY`
+- **Program ID (devnet):** `DtrcRLm3g9HYwoGgaE68xMFXRdzKx3yXj2mQYu94PPnb`
 - **Network:** devnet only. No real funds, ever.
-- **Explorer:** https://explorer.solana.com/address/5Co3AqS1SCcyEqgGmmh66n7a9ePVSyB1nszknLrUxFAY?cluster=devnet
+- **Explorer:** https://explorer.solana.com/address/DtrcRLm3g9HYwoGgaE68xMFXRdzKx3yXj2mQYu94PPnb?cluster=devnet
+
+## Live on devnet — test suite 6/6 with Pyth oracle resolution (4 Dec 2026)
+
+The full devnet end-to-end suite (`prediction-market/tests/devnet.ts`) passed
+**6/6** on 4 Dec 2026 against the program above (log:
+`devnet-test-2026-12-04-wedge.log`): fund traders, create market, buy YES/NO
++ sell half, resolve YES + claim, **Pyth: create_pyth_market, trade,
+permissionless resolve_by_pyth, claim**, print explorer links. All
+transactions finalized with `err: null`.
+
+- **Deploy tx (wedge binary):** https://explorer.solana.com/tx/4zhGPe7A61JJYUsA5dJs8NJpa65PeEfMEYLNpYW2PfZWL3svm5BHrTBxUfc1WuU8v7837Rk17Bs5kgz6WQsKGmkV?cluster=devnet (slot 529275852)
+- **Pyth resolve tx:** https://explorer.solana.com/tx/3PMrRZsZ1qFcFoDLPvj5Ni2GHdtwzYYqhJY2YZdkveHK3Z3g3oDy61ffbLj7DYMTURxtGrHCCdZwRN493AJNLL6E?cluster=devnet — resolved by trader B, **not the market creator** (permissionless)
+- **Pyth claim tx:** https://explorer.solana.com/tx/2PEWM4FEAaC3dtGCB4VaXRxhsiB75dcJSwYfSRPdQG92u68n5fTpRYmWRFnrB5Xq21fffNjEQ9nLCoTYyDB1bvA1?cluster=devnet — winning trader A paid out, balance 0.00949 → 0.01615 SOL
+- **Pyth market:** https://explorer.solana.com/address/EVxN6akwvZ9tsN4ikEf7288DSpdC2Q7ziVivqmpUy7CA?cluster=devnet (SOL/USD feed, threshold $33.55)
+- **Earlier milestone:** the same suite passed **5/5** on 4 Dec 2026 against
+  the previous program `8hABYK6VCUZRhhyUZUL8CKHZ2tPPwaYVZyMZc6SGjszH`
+  (log: `devnet-test-2026-12-04-planB.log`; deploy tx
+  https://explorer.solana.com/tx/44ZdHfeMaNQuXdNwVf4QSJ5hxMkdRvaAhNc1HTcbN4BgWmJur2wkByxptgDitrFputWTL6YaSxeaKNtB7AYU9LHf?cluster=devnet,
+  slot 529241757; claim tx
+  https://explorer.solana.com/tx/452Lm6BY3tKpdvYMW4Qnb5U2ECjxqhNouh8P5m92AZVRXzg8SZWspc5qQjxaDs4TvF7SaJa8QiKkSdQ9V2ssGDZd?cluster=devnet,
+  slot 529242911 — winning trader A paid out, balance 0.1073 → 0.1341 SOL;
+  suite market https://explorer.solana.com/address/BpBeU2wqCCZAZEZYoiG86m9ewa3pSHpUiWyX9XB9vH2z?cluster=devnet).
 
 ## What it does
 
@@ -22,6 +44,12 @@ hardcoded numbers:
   Sell YES → `payout = no * shares / (yes + shares)`. NO side is symmetric.
   Spot price of YES = `no / (yes + no)`.
 - **Resolve** — creator only, after end time. Sets the winning side.
+- **Resolve by Pyth (oracle)** — `create_pyth_market` binds a market to the
+  Pyth SOL/USD price feed with a threshold; after end time **anyone** can
+  call `resolve_by_pyth`, which reads the sponsored `PriceUpdateV2` account
+  on-chain (max age 60 s, Full verification, feed-ID match) and resolves YES
+  when the feed price is at or above the threshold. No oracle API key, no
+  off-chain poster — the program reads the feed account directly.
 - **Claim** — winners burn their shares and split the whole collateral pot
   proportionally (pool inventory + outstanding shares share it).
 - **Close** — creator only, 7 days after end time; sweeps the pool's
@@ -84,6 +112,27 @@ npm run build    # production build
 - **Safety:** all math in `u128` with checked arithmetic; market/position
   accounts are PDAs; only the creator can resolve/close; trading stops at
   end time; claims only after resolution.
+
+## Known v1 limitations
+
+- **Resolve is creator-only for plain markets.** The market creator decides
+  the winning side; there is no dispute window or decentralized settlement
+  in v1. Pyth markets are the exception: they resolve permissionlessly from
+  the oracle price (see above).
+- **Devnet only.** All SOL is devnet test SOL — no real funds, ever.
+- **Oracle caveats (honest).** `resolve_by_pyth` uses the price at the
+  moment the resolve transaction executes, not a snapshot at end time; the
+  sponsored Pyth feed is best-effort and can stop updating (the creator-only
+  `resolve_market` stays available as a fallback); only the SOL/USD feed is
+  wired in v1.
+- **Program ID changed twice on 4 Dec 2026.** The original program
+  `5Co3AqS1SCcyEqgGmmh66n7a9ePVSyB1nszknLrUxFAY` was closed permanently to
+  reclaim rent for redeploying the fixed binary, and its replacement
+  `8hABYK6VCUZRhhyUZUL8CKHZ2tPPwaYVZyMZc6SGjszH` was closed permanently
+  again to reclaim rent for the Pyth wedge binary; both IDs can never be
+  reused. The live program is
+  `DtrcRLm3g9HYwoGgaE68xMFXRdzKx3yXj2mQYu94PPnb`. Markets created under
+  the retired program IDs are orphaned.
 
 ## Hackathon
 

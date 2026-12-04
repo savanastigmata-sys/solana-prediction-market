@@ -261,7 +261,7 @@ function MarketApp() {
       </header>
       <p style={{ color: "#9aa5bd", fontSize: 14, marginTop: 0 }}>
         Pasar prediksi AMM biner di Solana devnet — harga YES/NO bergerak dari trading (constant-product).
-        Program: <code>5Co3AqS1…UxFAY</code> · Hanya devnet SOL, bukan uang beneran.
+        Program: <code>DtrcRLm3…PPnb</code> · Hanya devnet SOL, bukan uang beneran.
       </p>
 
       <div style={card}>

@@ -5,7 +5,7 @@
  * IDL can be found at `target/idl/prediction_market.json`.
  */
 export type PredictionMarket = {
-  "address": "5Co3AqS1SCcyEqgGmmh66n7a9ePVSyB1nszknLrUxFAY",
+  "address": "DtrcRLm3g9HYwoGgaE68xMFXRdzKx3yXj2mQYu94PPnb",
   "metadata": {
     "name": "predictionMarket",
     "version": "0.1.0",
@@ -411,6 +411,85 @@ export type PredictionMarket = {
       ]
     },
     {
+      "name": "createPythMarket",
+      "docs": [
+        "Create a Pyth market (\"Will SOL close above $X?\"). Same pool as",
+        "`create_market`, plus a stored feed id + threshold price (in feed",
+        "scale, expo -8, i.e. dollars * 10^8). Anyone can later resolve it",
+        "via `resolve_by_pyth` once `end_time` passes."
+      ],
+      "discriminator": [
+        26,
+        178,
+        177,
+        159,
+        77,
+        87,
+        64,
+        171
+      ],
+      "accounts": [
+        {
+          "name": "creator",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "creator"
+              },
+              {
+                "kind": "arg",
+                "path": "marketId"
+              }
+            ]
+          }
+        },
+        {
+          "name": "systemProgram",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "question",
+          "type": "string"
+        },
+        {
+          "name": "endTime",
+          "type": "i64"
+        },
+        {
+          "name": "marketId",
+          "type": "u64"
+        },
+        {
+          "name": "seedAmount",
+          "type": "u64"
+        },
+        {
+          "name": "thresholdPrice",
+          "type": "i64"
+        }
+      ]
+    },
+    {
       "name": "resolveMarket",
       "docs": [
         "Resolve the market. Creator only, only after `end_time`."
@@ -467,6 +546,66 @@ export type PredictionMarket = {
           "type": "bool"
         }
       ]
+    },
+    {
+      "name": "resolveByPyth",
+      "docs": [
+        "Resolve a Pyth market from the sponsored SOL/USD price feed.",
+        "Permissionless — any signer may call it after `end_time`. The",
+        "outcome is the price AT THE TIME THIS TX EXECUTES (not the price",
+        "at `end_time`). `resolve_market` (creator-only) stays as the",
+        "fallback if the feed dies."
+      ],
+      "discriminator": [
+        219,
+        200,
+        104,
+        79,
+        212,
+        84,
+        194,
+        169
+      ],
+      "accounts": [
+        {
+          "name": "market",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  97,
+                  114,
+                  107,
+                  101,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "market.creator",
+                "account": "market"
+              },
+              {
+                "kind": "account",
+                "path": "market.market_id",
+                "account": "market"
+              }
+            ]
+          }
+        },
+        {
+          "name": "priceUpdate",
+          "writable": false
+        },
+        {
+          "name": "resolver",
+          "signer": true
+        }
+      ],
+      "args": []
     },
     {
       "name": "sellNo",
@@ -808,6 +947,26 @@ export type PredictionMarket = {
       "code": 6014,
       "name": "mathOverflow",
       "msg": "Arithmetic overflow"
+    },
+    {
+      "code": 6015,
+      "name": "InvalidThreshold",
+      "msg": "Threshold price must be positive (Pyth market)"
+    },
+    {
+      "code": 6016,
+      "name": "InvalidPythPrice",
+      "msg": "Pyth price is invalid (must be positive with exponent -8)"
+    },
+    {
+      "code": 6017,
+      "name": "PythConfTooWide",
+      "msg": "Pyth confidence too wide (conf/price over 2%)"
+    },
+    {
+      "code": 6018,
+      "name": "InvalidFeedId",
+      "msg": "Invalid Pyth feed id"
     }
   ],
   "types": [
@@ -887,6 +1046,19 @@ export type PredictionMarket = {
           {
             "name": "bump",
             "type": "u8"
+          },
+          {
+            "name": "feedId",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "thresholdPrice",
+            "type": "i64"
           }
         ]
       }

@@ -16,13 +16,23 @@
 
 use anchor_lang::prelude::*;
 use anchor_lang::system_program;
+use pyth_solana_receiver_sdk::price_update::{get_feed_id_from_hex, PriceUpdateV2};
 
-declare_id!("5Co3AqS1SCcyEqgGmmh66n7a9ePVSyB1nszknLrUxFAY");
+declare_id!("DtrcRLm3g9HYwoGgaE68xMFXRdzKx3yXj2mQYu94PPnb");
 
 pub const MAX_QUESTION_LEN: usize = 200;
 pub const MIN_SEED_LAMPORTS: u64 = 10_000_000; // 0.01 SOL
 pub const MIN_TRADE_LAMPORTS: u64 = 10_000; // 0.00001 SOL
 pub const CLAIM_GRACE_SECONDS: i64 = 7 * 24 * 60 * 60; // 7 days to claim
+
+/// Pyth SOL/USD sponsored feed (PriceUpdateV2, devnet) — see
+/// ~/workspace/solana-hackathon/PYTH-WEDGE-DESIGN.md §1/§6.
+pub const SOL_USD_FEED_ID_HEX: &str =
+    "0xef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d";
+/// Max age of a Pyth price at resolve time (sponsored feed heartbeat ~60s).
+pub const PYTH_MAXIMUM_AGE: u64 = 60;
+/// Max confidence width at resolve: conf/price <= 2% (200 bps).
+pub const PYTH_MAX_CONF_BPS: u128 = 200;
 
 #[program]
 pub mod prediction_market {
@@ -30,6 +40,8 @@ pub mod prediction_market {
 
     /// Create a new binary market. The creator seeds the AMM pool with
     /// `seed_amount` lamports, split equally into YES/NO reserves.
+    /// Plain market: Pyth feed defaults to SOL/USD, threshold 0 (not a
+    /// Pyth market — `resolve_by_pyth` rejects threshold <= 0).
     pub fn create_market(
         ctx: Context<CreateMarket>,
         question: String,
@@ -37,44 +49,83 @@ pub mod prediction_market {
         market_id: u64,
         seed_amount: u64,
     ) -> Result<()> {
+        let feed_id = get_feed_id_from_hex(SOL_USD_FEED_ID_HEX)
+            .map_err(|_| MarketError::InvalidFeedId)?;
+        create_market_inner(ctx, question, end_time, market_id, seed_amount, feed_id, 0)
+    }
+
+    /// Create a Pyth market ("Will SOL close above $X?"). Same pool as
+    /// `create_market`, plus a stored feed id + threshold price (in feed
+    /// scale, expo -8, i.e. dollars * 10^8). Anyone can later resolve it
+    /// via `resolve_by_pyth` once `end_time` passes.
+    pub fn create_pyth_market(
+        ctx: Context<CreateMarket>,
+        question: String,
+        end_time: i64,
+        market_id: u64,
+        seed_amount: u64,
+        threshold_price: i64,
+    ) -> Result<()> {
         require!(
-            !question.is_empty() && question.len() <= MAX_QUESTION_LEN,
-            MarketError::InvalidQuestion
+            threshold_price > 0,
+            MarketError::InvalidThreshold
         );
-        let now = Clock::get()?.unix_timestamp;
-        require!(end_time > now, MarketError::InvalidEndTime);
-        require!(seed_amount >= MIN_SEED_LAMPORTS, MarketError::SeedTooSmall);
-
-        // Fund the pool: creator -> market account.
-        let cpi_ctx = CpiContext::new(
-            ctx.accounts.system_program.to_account_info(),
-            system_program::Transfer {
-                from: ctx.accounts.creator.to_account_info(),
-                to: ctx.accounts.market.to_account_info(),
-            },
-        );
-        system_program::transfer(cpi_ctx, seed_amount)?;
-
-        let market = &mut ctx.accounts.market;
-        market.creator = ctx.accounts.creator.key();
-        market.question = question.clone();
-        market.end_time = end_time;
-        market.resolved = false;
-        market.outcome = false;
-        market.yes_reserve = seed_amount / 2;
-        market.no_reserve = seed_amount - seed_amount / 2;
-        market.total_yes_shares = 0;
-        market.total_no_shares = 0;
-        market.collateral = seed_amount;
-        market.market_id = market_id;
-        market.bump = ctx.bumps.market;
-
-        emit!(MarketCreated {
-            market: market.key(),
-            creator: market.creator,
+        let feed_id = get_feed_id_from_hex(SOL_USD_FEED_ID_HEX)
+            .map_err(|_| MarketError::InvalidFeedId)?;
+        create_market_inner(
+            ctx,
             question,
             end_time,
+            market_id,
             seed_amount,
+            feed_id,
+            threshold_price,
+        )
+    }
+
+    /// Resolve a Pyth market from the sponsored SOL/USD price feed.
+    /// Permissionless — any signer may call it after `end_time`. The
+    /// outcome is the price AT THE TIME THIS TX EXECUTES (not the price
+    /// at `end_time` — see PYTH-WEDGE-DESIGN.md §8 risiko 3); the UI and
+    /// demo must say so honestly. `resolve_market` (creator-only) stays
+    /// as the fallback if the feed dies.
+    pub fn resolve_by_pyth(ctx: Context<ResolveByPyth>) -> Result<()> {
+        let market = &mut ctx.accounts.market;
+        require!(!market.resolved, MarketError::AlreadyResolved);
+        let now = Clock::get()?.unix_timestamp;
+        require!(now >= market.end_time, MarketError::MarketNotEnded);
+        require!(
+            market.threshold_price > 0,
+            MarketError::InvalidThreshold
+        );
+        let feed_id = market.feed_id;
+        let threshold = market.threshold_price;
+
+        // SDK enforces in one call: Full verification + feed id match +
+        // price no older than PYTH_MAXIMUM_AGE (errors: PriceTooOld /
+        // MismatchedFeedId / InsufficientVerificationLevel). On failure the
+        // tx fails, the market stays unresolved, no funds move, retry later.
+        let price = ctx.accounts.price_update.get_price_no_older_than(
+            &Clock::get()?,
+            PYTH_MAXIMUM_AGE,
+            &feed_id,
+        )?;
+        require!(price.price > 0, MarketError::InvalidPythPrice);
+        require!(price.exponent == -8, MarketError::InvalidPythPrice);
+        // conf/price <= 2% (u128 intermediate, no overflow at real sizes).
+        let conf_bps = (price.conf as u128)
+            .checked_mul(10_000)
+            .ok_or(MarketError::MathOverflow)?
+            .checked_div(price.price as u128)
+            .ok_or(MarketError::MathOverflow)?;
+        require!(conf_bps <= PYTH_MAX_CONF_BPS, MarketError::PythConfTooWide);
+
+        market.outcome = price.price >= threshold;
+        market.resolved = true;
+
+        emit!(MarketResolved {
+            market: market.key(),
+            outcome: market.outcome,
         });
         Ok(())
     }
@@ -174,25 +225,21 @@ pub mod prediction_market {
             .checked_sub(payout)
             .ok_or(MarketError::MathOverflow)?;
 
-        // Pay out from the market PDA (signer via seeds).
-        let market_id_bytes = market.market_id.to_le_bytes();
-        let bump_seed = [market.bump];
-        let seeds: &[&[u8]] = &[
-            b"market",
-            market.creator.as_ref(),
-            &market_id_bytes,
-            &bump_seed,
-        ];
-        let signer_seeds: &[&[&[u8]]] = &[seeds];
-        let cpi_ctx = CpiContext::new_with_signer(
-            ctx.accounts.system_program.to_account_info(),
-            system_program::Transfer {
-                from: market.to_account_info(),
-                to: ctx.accounts.claimer.to_account_info(),
-            },
-            signer_seeds,
+        // Pay out from the market PDA by direct lamport transfer.
+        // A System Program transfer CANNOT debit this account: it carries
+        // Market data, and the System Program rejects it with
+        // "Transfer: `from` must not carry data" (devnet sim, 2 Dec 2026).
+        // Direct lamport mutation is the standard fix (no new accounts).
+        let rent_min = Rent::get()?.minimum_balance(market.to_account_info().data_len());
+        let needed = rent_min
+            .checked_add(payout)
+            .ok_or(MarketError::MathOverflow)?;
+        require!(
+            market.to_account_info().lamports() >= needed,
+            MarketError::MathOverflow
         );
-        system_program::transfer(cpi_ctx, payout)?;
+        market.sub_lamports(payout)?;
+        ctx.accounts.claimer.add_lamports(payout)?;
 
         emit!(Claimed {
             market: market.key(),
@@ -222,6 +269,61 @@ pub mod prediction_market {
     }
 }
 
+/// Shared market-creation body for `create_market` and
+/// `create_pyth_market`. Only the Pyth fields differ.
+fn create_market_inner(
+    ctx: Context<CreateMarket>,
+    question: String,
+    end_time: i64,
+    market_id: u64,
+    seed_amount: u64,
+    feed_id: [u8; 32],
+    threshold_price: i64,
+) -> Result<()> {
+    require!(
+        !question.is_empty() && question.len() <= MAX_QUESTION_LEN,
+        MarketError::InvalidQuestion
+    );
+    let now = Clock::get()?.unix_timestamp;
+    require!(end_time > now, MarketError::InvalidEndTime);
+    require!(seed_amount >= MIN_SEED_LAMPORTS, MarketError::SeedTooSmall);
+
+    // Fund the pool: creator -> market account.
+    let cpi_ctx = CpiContext::new(
+        ctx.accounts.system_program.to_account_info(),
+        system_program::Transfer {
+            from: ctx.accounts.creator.to_account_info(),
+            to: ctx.accounts.market.to_account_info(),
+        },
+    );
+    system_program::transfer(cpi_ctx, seed_amount)?;
+
+    let market = &mut ctx.accounts.market;
+    market.creator = ctx.accounts.creator.key();
+    market.question = question.clone();
+    market.end_time = end_time;
+    market.resolved = false;
+    market.outcome = false;
+    market.yes_reserve = seed_amount / 2;
+    market.no_reserve = seed_amount - seed_amount / 2;
+    market.total_yes_shares = 0;
+    market.total_no_shares = 0;
+    market.collateral = seed_amount;
+    market.market_id = market_id;
+    market.bump = ctx.bumps.market;
+    market.feed_id = feed_id;
+    market.threshold_price = threshold_price;
+
+    emit!(MarketCreated {
+        market: market.key(),
+        creator: market.creator,
+        question,
+        end_time,
+        seed_amount,
+    });
+    Ok(())
+}
+
 /// Shared buy logic for both sides.
 fn buy(ctx: Context<Trade>, amount: u64, is_yes: bool) -> Result<()> {
     let market = &mut ctx.accounts.market;
@@ -230,6 +332,16 @@ fn buy(ctx: Context<Trade>, amount: u64, is_yes: bool) -> Result<()> {
     require!(!market.resolved, MarketError::AlreadyResolved);
     let now = Clock::get()?.unix_timestamp;
     require!(now < market.end_time, MarketError::MarketEnded);
+
+    // First trade for this position: record owner/market/bump.
+    // `init_if_needed` leaves them zero, and Claim used to derive the PDA
+    // from the stored bump — bump 0 fails the seeds constraint (0x7d6) so
+    // no position could ever claim (found by the devnet suite, 2 Dec 2026).
+    if position.owner == Pubkey::default() {
+        position.owner = ctx.accounts.trader.key();
+        position.market = market.key();
+        position.bump = ctx.bumps.position;
+    }
 
     let (reserve_in, reserve_out) = if is_yes {
         (market.yes_reserve, market.no_reserve)
@@ -385,25 +497,21 @@ fn sell(ctx: Context<Trade>, shares: u64, is_yes: bool) -> Result<()> {
         .checked_sub(payout)
         .ok_or(MarketError::MathOverflow)?;
 
-    // Pay out from the market PDA (signer via seeds).
-    let market_id_bytes = market.market_id.to_le_bytes();
-    let bump_seed = [market.bump];
-    let seeds: &[&[u8]] = &[
-        b"market",
-        market.creator.as_ref(),
-        &market_id_bytes,
-        &bump_seed,
-    ];
-    let signer_seeds: &[&[&[u8]]] = &[seeds];
-    let cpi_ctx = CpiContext::new_with_signer(
-        ctx.accounts.system_program.to_account_info(),
-        system_program::Transfer {
-            from: market.to_account_info(),
-            to: ctx.accounts.trader.to_account_info(),
-        },
-        signer_seeds,
+    // Pay out from the market PDA by direct lamport transfer.
+    // A System Program transfer CANNOT debit this account: it carries
+    // Market data, and the System Program rejects it with
+    // "Transfer: `from` must not carry data" (devnet sim, 2 Dec 2026).
+    // Direct lamport mutation is the standard fix (no new accounts).
+    let rent_min = Rent::get()?.minimum_balance(market.to_account_info().data_len());
+    let needed = rent_min
+        .checked_add(payout)
+        .ok_or(MarketError::MathOverflow)?;
+    require!(
+        market.to_account_info().lamports() >= needed,
+        MarketError::MathOverflow
     );
-    system_program::transfer(cpi_ctx, payout)?;
+    market.sub_lamports(payout)?;
+    ctx.accounts.trader.add_lamports(payout)?;
 
     emit!(TradeExecuted {
         market: market.key(),
@@ -459,13 +567,29 @@ pub struct ResolveMarket<'info> {
     pub market: Account<'info, Market>,
 }
 
+/// Permissionless Pyth resolve. `price_update` is the sponsored SOL/USD
+/// `PriceUpdateV2` account (`7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE`);
+/// `Account<'info, PriceUpdateV2>` makes Anchor check its owner is the
+/// Pyth receiver program, and `get_price_no_older_than` enforces Full
+/// verification + feed-id match + max age inside the instruction.
+#[derive(Accounts)]
+pub struct ResolveByPyth<'info> {
+    #[account(mut, seeds = [b"market", market.creator.as_ref(), market.market_id.to_le_bytes().as_ref()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+    pub price_update: Account<'info, PriceUpdateV2>,
+    pub resolver: Signer<'info>,
+}
+
 #[derive(Accounts)]
 pub struct Claim<'info> {
     #[account(mut)]
     pub claimer: Signer<'info>,
     #[account(mut, seeds = [b"market", market.creator.as_ref(), market.market_id.to_le_bytes().as_ref()], bump = market.bump)]
     pub market: Account<'info, Market>,
-    #[account(mut, seeds = [b"position", market.key().as_ref(), claimer.key().as_ref()], bump = position.bump)]
+    // Bare `bump` = canonical PDA bump. The stored position.bump is 0 for
+    // every position created before the buy() init fix (2 Dec 2026), so
+    // `bump = position.bump` fails the seeds constraint (0x7d6) on those.
+    #[account(mut, seeds = [b"position", market.key().as_ref(), claimer.key().as_ref()], bump)]
     pub position: Account<'info, Position>,
     pub system_program: Program<'info, System>,
 }
@@ -494,11 +618,16 @@ pub struct Market {
     pub collateral: u64,
     pub market_id: u64,
     pub bump: u8,
+    /// Pyth feed this market resolves from (SOL/USD by default).
+    pub feed_id: [u8; 32],
+    /// Threshold in feed scale (expo -8, i.e. dollars * 10^8). 0 = not a
+    /// Pyth market; `resolve_by_pyth` rejects threshold <= 0.
+    pub threshold_price: i64,
 }
 
 impl Market {
-    // 32 + (4 + 200) + 8 + 1 + 1 + 8*5 + 8 + 1
-    pub const LEN: usize = 32 + 204 + 8 + 1 + 1 + 40 + 8 + 1;
+    // 32 + (4 + 200) + 8 + 1 + 1 + 8*5 + 8 + 1 + 32 + 8
+    pub const LEN: usize = 32 + 204 + 8 + 1 + 1 + 40 + 8 + 1 + 32 + 8;
 }
 
 #[account]
@@ -583,4 +712,12 @@ pub enum MarketError {
     CloseTooEarly,
     #[msg("Arithmetic overflow")]
     MathOverflow,
+    #[msg("Threshold price must be positive (Pyth market)")]
+    InvalidThreshold,
+    #[msg("Pyth price is invalid (must be positive with exponent -8)")]
+    InvalidPythPrice,
+    #[msg("Pyth confidence too wide (conf/price over 2%)")]
+    PythConfTooWide,
+    #[msg("Invalid Pyth feed id")]
+    InvalidFeedId,
 }
